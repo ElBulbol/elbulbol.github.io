@@ -1,9 +1,21 @@
 ---
 /**
- * CustomCursor — instant JS-driven cursor using the Lancer cursor set.
- * 
- * Falls back to native cursors on touch devices or if reduced-motion is preferred.
- * NO transition on movement — cursor tracks the mouse 1:1 instantly.
+ * CustomCursor — JS-driven Lancer cursor.
+ *
+ * States (image swaps only, no scale tricks):
+ *  - normal      → lancer-normal.cur
+ *  - hovering    → lancer-help.cur        (links, buttons, inputs…)
+ *  - disabled    → lancer-unavailable.cur ([disabled] / aria-disabled)
+ *  - busy        → lancer-unavailable.cur (`cursor-work-start/-end` events or aria-busy)
+ *  - idle (5 s)  → lancer-busy-alt.gif    (animated)
+ *
+ * Performance: pointer events only record state; one requestAnimationFrame
+ * writes the transform and classes. No per-move hit-testing
+ * (elementFromPoint) and no per-move timer churn — the hovered element comes
+ * from delegated pointerover/pointerout, idle uses a timestamp check.
+ *
+ * Falls back to the native cursor on touch-only devices, for pen/touch input
+ * on hybrids, and when reduced motion is preferred.
  */
 ---
 
@@ -23,31 +35,28 @@
     width: 32px;
     height: 32px;
     pointer-events: none;
-    z-index: 9999;
+    z-index: var(--z-cursor);
     background-image: url('/cursors/lancer-normal.cur');
     background-size: contain;
     background-repeat: no-repeat;
     background-position: center;
     /* NO transition on transform — must be instant */
     will-change: transform;
+    contain: strict;
     opacity: 0;
   }
 
-  /* Interaction states — only the image swaps, no scale tricks */
   .custom-cursor.is-hovering {
     background-image: url('/cursors/lancer-help.cur');
   }
 
-  .custom-cursor.is-disabled {
+  .custom-cursor.is-disabled,
+  .custom-cursor.is-busy {
     background-image: url('/cursors/lancer-unavailable.cur');
   }
 
   .custom-cursor.is-idle {
     background-image: url('/cursors/lancer-busy-alt.gif');
-  }
-
-  .custom-cursor.is-busy {
-    background-image: url('/cursors/lancer-unavailable.cur');
   }
 
   .custom-cursor.is-visible {
@@ -64,89 +73,140 @@
 
 <script>
   const cursor = document.getElementById('custom-cursor');
-  let isTouch = matchMedia('(pointer: coarse)').matches;
-  let isReducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const isTouch = window.matchMedia('(pointer: coarse)').matches;
+  const isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   if (cursor && !isTouch && !isReducedMotion) {
-    document.documentElement.classList.add('custom-cursor-active');
+    const root = document.documentElement;
+    root.classList.add('custom-cursor-active');
 
     const IDLE_DELAY = 5000;
-    const interactiveSelector = 'a, button, input, select, textarea, [role="button"], label, .mode-switch-btn';
-    let idleTimer: number | undefined;
-    let workCount = document.documentElement.dataset.cursorBusy === 'true' ? 1 : 0;
-    let hoveredInteractive: HTMLElement | null = null;
+    const INTERACTIVE = 'a, button, input, select, textarea, summary, [role="button"], label, .mode-switch-btn';
 
-    const syncCursorState = () => {
+    // --- state written by events, read once per frame -------------------
+    let x = 0;
+    let y = 0;
+    let visible = false;
+    let hovered: HTMLElement | null = null;
+    let workCount = root.dataset.cursorBusy === 'true' ? 1 : 0;
+    let lastActivity = performance.now();
+    let idle = false;
+    let frame = 0;
+
+    // --- what was last applied to the DOM (avoid redundant writes) -------
+    const applied = { x: NaN, y: NaN, visible: false, hovering: false, disabled: false, busy: false, idle: false };
+
+    const render = () => {
+      frame = 0;
+
+      if (x !== applied.x || y !== applied.y) {
+        cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        applied.x = x;
+        applied.y = y;
+      }
+
       const isWorking = workCount > 0;
-      const isBusyControl = hoveredInteractive?.getAttribute('aria-busy') === 'true';
-      const isUnavailable = Boolean(hoveredInteractive && !isBusyControl && (
-        hoveredInteractive.hasAttribute('disabled') || hoveredInteractive.getAttribute('aria-disabled') === 'true'
-      ));
-      const useWorkingCursor = (isWorking || isBusyControl) && !isUnavailable;
+      const isBusyControl = hovered?.getAttribute('aria-busy') === 'true';
+      const disabled = Boolean(
+        hovered && !isBusyControl &&
+        (hovered.hasAttribute('disabled') || hovered.getAttribute('aria-disabled') === 'true'),
+      );
+      const busy = (isWorking || isBusyControl) && !disabled;
+      const hovering = Boolean(hovered) && !isWorking && !isBusyControl && !disabled;
 
-      cursor.classList.toggle('is-busy', useWorkingCursor);
-      cursor.classList.toggle('is-disabled', isUnavailable);
-      cursor.classList.toggle('is-hovering', Boolean(hoveredInteractive) && !isWorking && !isBusyControl && !isUnavailable);
+      const next = { visible, hovering, disabled, busy, idle };
+      (Object.keys(next) as Array<keyof typeof next>).forEach((key) => {
+        if (applied[key] === next[key]) return;
+        applied[key] = next[key];
+        cursor.classList.toggle(key === 'visible' ? 'is-visible' : key === 'hovering' ? 'is-hovering' : `is-${key}`, next[key]);
+      });
     };
 
-    const resetIdleTimer = () => {
-      window.clearTimeout(idleTimer);
-      cursor.classList.remove('is-idle');
-      syncCursorState();
-      idleTimer = window.setTimeout(() => {
-        cursor.classList.add('is-idle');
-        syncCursorState();
-      }, IDLE_DELAY);
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(render);
     };
 
-    const setHoveredInteractive = (target: EventTarget | null) => {
-      hoveredInteractive = target instanceof Element
-        ? target.closest<HTMLElement>(interactiveSelector)
-        : null;
-      syncCursorState();
+    // Idle: one timer, re-armed lazily. Activity only stamps a timestamp;
+    // when the timer fires it checks whether the pointer really was idle.
+    let idleTimer = 0;
+    const checkIdle = () => {
+      const elapsed = performance.now() - lastActivity;
+      if (elapsed >= IDLE_DELAY) {
+        idleTimer = 0;
+        idle = true;
+        schedule();
+      } else {
+        idleTimer = window.setTimeout(checkIdle, IDLE_DELAY - elapsed);
+      }
     };
+    const markActive = () => {
+      lastActivity = performance.now();
+      if (idle) {
+        idle = false;
+        schedule();
+      }
+      if (!idleTimer) idleTimer = window.setTimeout(checkIdle, IDLE_DELAY);
+    };
+
+    window.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') {
+        // Pen / touch on a hybrid device: let the native cursor handle it.
+        if (visible) {
+          visible = false;
+          schedule();
+        }
+        return;
+      }
+      x = e.clientX;
+      y = e.clientY;
+      visible = true;
+      markActive();
+      schedule();
+    }, { passive: true });
+
+    // Delegated hover tracking — fires only when crossing element boundaries.
+    document.addEventListener('pointerover', (e) => {
+      const target = e.target instanceof Element ? e.target.closest<HTMLElement>(INTERACTIVE) : null;
+      if (target !== hovered) {
+        hovered = target;
+        schedule();
+      }
+    }, { passive: true });
+
+    // Disabled/busy flags can change while the pointer rests on a control
+    // (e.g. "Run request" toggles disabled + aria-busy) — re-evaluate then.
+    new MutationObserver(() => { if (hovered) schedule(); }).observe(document.body, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['disabled', 'aria-disabled', 'aria-busy'],
+    });
 
     document.addEventListener('cursor-work-start', () => {
       workCount += 1;
-      syncCursorState();
+      schedule();
     });
 
     document.addEventListener('cursor-work-end', () => {
       workCount = Math.max(0, workCount - 1);
-      syncCursorState();
-    });
-    
-    // Instant cursor tracking — no easing, no lag
-    window.addEventListener('mousemove', (e) => {
-      cursor.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
-      resetIdleTimer();
-      setHoveredInteractive(document.elementFromPoint(e.clientX, e.clientY));
-      
-      if (!cursor.classList.contains('is-visible')) {
-        cursor.classList.add('is-visible');
-      }
-    }, { passive: true });
-
-    // Handle interactive elements — swap cursor image
-    document.addEventListener('mouseover', (e) => {
-      setHoveredInteractive(e.target);
-    }, { passive: true });
-
-    ['mousedown', 'wheel', 'keydown', 'touchstart'].forEach((eventName) => {
-      window.addEventListener(eventName, resetIdleTimer, { passive: true });
+      schedule();
     });
 
-    resetIdleTimer();
-    
-    // Hide when leaving window
-    document.addEventListener('mouseleave', () => {
-      cursor.classList.remove('is-visible');
-      window.clearTimeout(idleTimer);
+    ['pointerdown', 'wheel', 'keydown'].forEach((eventName) => {
+      window.addEventListener(eventName, markActive, { passive: true });
     });
-    
-    document.addEventListener('mouseenter', () => {
-      cursor.classList.add('is-visible');
-      resetIdleTimer();
+
+    // Hide when the pointer leaves the window, show again on re-entry.
+    document.documentElement.addEventListener('pointerleave', () => {
+      visible = false;
+      schedule();
     });
+    document.documentElement.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      visible = true;
+      markActive();
+      schedule();
+    });
+
+    markActive();
   }
 </script>

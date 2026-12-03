@@ -26,9 +26,9 @@ const normalProjects = projects.filter(p => !p.featured);
   <div class="projects-container">
     
     <!-- Filter Bar -->
-    <div class="filter-bar reveal delay-1">
+    <div class="filter-bar reveal delay-1" role="group" aria-label="Filter projects by category">
       {categories.map((cat) => (
-        <button class={`filter-btn ${cat === 'all' ? 'is-active' : ''}`} data-filter={cat}>
+        <button type="button" class={`filter-btn ${cat === 'all' ? 'is-active' : ''}`} data-filter={cat} aria-pressed={cat === 'all' ? 'true' : 'false'}>
           {cat.toUpperCase()}
         </button>
       ))}
@@ -56,7 +56,7 @@ const normalProjects = projects.filter(p => !p.featured);
     </div>
     
     <!-- Empty state -->
-    <div class="empty-state" style="display: none;">
+    <div class="empty-state" hidden>
       <p class="empty-text">No projects found in this category.</p>
     </div>
 
@@ -126,11 +126,20 @@ const normalProjects = projects.filter(p => !p.featured);
     font-size: var(--font-size-sm);
     font-family: var(--font-mono);
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
   }
 
   .filter-btn:hover {
     border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+
+  .filter-btn:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
     color: var(--text-primary);
   }
 
@@ -161,6 +170,17 @@ const normalProjects = projects.filter(p => !p.featured);
     display: none;
   }
 
+  /* Fallback filter animation for browsers without the View Transitions API */
+  .project-wrapper.is-filter-in {
+    animation: project-filter-in var(--dur-med) var(--ease-out);
+  }
+
+  @keyframes project-filter-in {
+    from { opacity: 0; transform: translate3d(0, 10px, 0) scale(.985); }
+  }
+
+  .empty-state[hidden] { display: none; }
+
   /* Empty state */
   .empty-state {
     text-align: center;
@@ -172,21 +192,6 @@ const normalProjects = projects.filter(p => !p.featured);
     font-family: var(--font-mono);
     font-size: var(--font-size-sm);
   }
-
-  /* Scroll reveal */
-  .reveal {
-    opacity: 0;
-    transform: translateY(20px);
-    transition: opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1), transform 0.8s cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: opacity, transform;
-  }
-
-  .reveal.is-visible {
-    opacity: 1;
-    transform: translateY(0);
-  }
-
-  .delay-1 { transition-delay: 150ms; }
 
   @media (max-width: 640px) {
     .projects-section,
@@ -207,63 +212,64 @@ const normalProjects = projects.filter(p => !p.featured);
     .projects-grid { grid-template-columns: 1fr; }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .reveal {
-      opacity: 1;
-      transform: none;
-      transition: none;
-    }
-  }
 </style>
 
 <script>
-  // Simple filtering logic
-  const filterBtns = document.querySelectorAll('.filter-btn');
-  const projectWrappers = document.querySelectorAll('.project-wrapper');
-  const emptyState = document.querySelector('.empty-state') as HTMLElement;
+  /**
+   * Project category filter.
+   * Uses the View Transitions API so cards glide into their new grid slots;
+   * falls back to a CSS fade-in where the API is missing, and to an instant
+   * swap under prefers-reduced-motion.
+   */
+  const filterBtns = [...document.querySelectorAll<HTMLButtonElement>('.filter-btn')];
+  const projectWrappers = [...document.querySelectorAll<HTMLElement>('.project-wrapper')];
+  const emptyState = document.querySelector<HTMLElement>('.empty-state');
+  const reduceFilterMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  filterBtns.forEach(btn => {
+  const applyFilter = (filter: string) => {
+    let visibleCount = 0;
+    projectWrappers.forEach((wrapper) => {
+      const show = filter === 'all' || wrapper.dataset.category === filter;
+      wrapper.classList.toggle('is-hidden', !show);
+      if (show) visibleCount++;
+    });
+    if (emptyState) emptyState.hidden = visibleCount !== 0;
+  };
+
+  filterBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      // Update active state
-      filterBtns.forEach(b => b.classList.remove('is-active'));
-      btn.classList.add('is-active');
-
-      const filter = btn.getAttribute('data-filter');
-      let visibleCount = 0;
-
-      // Filter projects
-      projectWrappers.forEach(wrapper => {
-        const cat = wrapper.getAttribute('data-category');
-        if (filter === 'all' || filter === cat) {
-          wrapper.classList.remove('is-hidden');
-          visibleCount++;
-        } else {
-          wrapper.classList.add('is-hidden');
-        }
+      if (btn.classList.contains('is-active')) return;
+      filterBtns.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
       });
 
-      // Show/hide empty state
-      if (emptyState) {
-        emptyState.style.display = visibleCount === 0 ? 'block' : 'none';
-      }
-    });
-  });
+      const filter = btn.dataset.filter || 'all';
 
-  // IntersectionObserver for reveal elements
-  const observer = new IntersectionObserver((entries, obs) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add('is-visible');
-        obs.unobserve(entry.target);
+      if (reduceFilterMotion) {
+        applyFilter(filter);
+        return;
       }
-    });
-  }, { rootMargin: '0px 0px -10% 0px', threshold: 0.1 });
 
-  document.querySelectorAll('.projects-section .reveal').forEach(el => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      el.classList.add('is-visible');
-    } else {
-      observer.observe(el);
-    }
+      if (typeof document.startViewTransition === 'function') {
+        // Unique names only for the duration of the transition, so they never
+        // interfere with the GUI <-> terminal mode transition.
+        projectWrappers.forEach((wrapper, index) => { wrapper.style.viewTransitionName = `project-${index}`; });
+        const transition = document.startViewTransition(() => applyFilter(filter));
+        transition.finished.finally(() => {
+          projectWrappers.forEach((wrapper) => { wrapper.style.viewTransitionName = ''; });
+        });
+        return;
+      }
+
+      applyFilter(filter);
+      projectWrappers.forEach((wrapper) => {
+        if (wrapper.classList.contains('is-hidden')) return;
+        wrapper.classList.remove('is-filter-in');
+        void wrapper.offsetWidth; // restart the animation
+        wrapper.classList.add('is-filter-in');
+      });
+    });
   });
 </script>

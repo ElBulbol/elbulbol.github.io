@@ -1,8 +1,13 @@
 ---
 /**
  * About — Personal introduction section.
- * Features a cinematic, split layout and subtle scroll-reveal animations.
+ * Features a cinematic, split layout and subtle scroll-reveal animations
+ * (reveal behavior is shared: see src/scripts/reveal.ts + global.css).
+ * The portrait goes through astro:assets so visitors get a right-sized
+ * AVIF/WebP instead of the 960x1280 original.
  */
+import { Picture } from 'astro:assets';
+import portrait from '../assets/pfp.webp';
 ---
 
 <section id="about" class="about-section">
@@ -16,7 +21,16 @@
     <div class="about-visual reveal delay-1">
       <!-- User's photo -->
       <div class="photo-wrapper">
-        <img  src={`${import.meta.env.BASE_URL}pfp.webp`} alt="B e l a l  A l s h r e f" width="960" height="1280" loading="lazy" decoding="async" />
+        <Picture
+          src={portrait}
+          formats={['avif']}
+          fallbackFormat="webp"
+          widths={[420, 840]}
+          sizes="(min-width: 900px) 420px, min(420px, calc(100vw - 4rem))"
+          alt="Portrait of Belal Alshref"
+          loading="lazy"
+          decoding="async"
+        />
       </div>
       
       <div class="about-title">
@@ -120,14 +134,19 @@
     overflow: hidden;
     position: relative;
     filter: grayscale(70%) contrast(1.1);
-    transition: filter 0.5s ease;
+    transition: filter var(--dur-slow) var(--ease-out);
   }
 
   .photo-wrapper:hover {
     filter: grayscale(0%) contrast(1);
   }
 
-  .photo-wrapper img {
+  .photo-wrapper :global(picture) {
+    display: block;
+    height: 100%;
+  }
+
+  .photo-wrapper :global(img) {
     width: 100%;
     height: 100%;
     object-fit: cover;
@@ -172,31 +191,12 @@
     font-weight: 700;
     text-decoration: none;
     border-bottom: 1px solid transparent;
-    transition: border-color 0.2s ease;
+    transition: border-color var(--dur-fast) var(--ease-out);
   }
 
   .prose .highlight:hover {
     border-bottom-color: var(--accent);
   }
-
-  /* Scroll Reveal Animation Classes */
-  .reveal {
-    opacity: 0;
-    transform: translateY(20px);
-    transition: opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1), transform 0.8s cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: opacity, transform;
-  }
-
-  .reveal.is-visible {
-    opacity: 1;
-    transform: translateY(0);
-  }
-
-  /* Delays for staggered entrance */
-  .delay-1 { transition-delay: 150ms; }
-  .delay-2 { transition-delay: 300ms; }
-  .delay-3 { transition-delay: 450ms; }
-  .delay-4 { transition-delay: 600ms; }
 
   @media (max-width: 640px) {
     .about-heading { align-items: flex-start; flex-wrap: wrap; gap: 0.35rem 0.55rem; }
@@ -204,47 +204,5 @@
     .heading-text { font-size: clamp(1.35rem, 7vw, 1.8rem); }
   }
 
-  /* Respect motion rules */
-  @media (prefers-reduced-motion: reduce) {
-    .reveal {
-      opacity: 1;
-      transform: none;
-      transition: none;
-    }
-  }
 </style>
 
-<script>
-  // Simple IntersectionObserver to trigger scroll reveal animations
-  const observerOptions = {
-    root: null,
-    rootMargin: '0px 0px -10% 0px',
-    threshold: 0.1
-  };
-
-  const observer = new IntersectionObserver((entries, obs) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add('is-visible');
-        obs.unobserve(entry.target); // Only animate once
-      }
-    });
-  }, observerOptions);
-
-  // Initialize observer on all .reveal elements
-  const initReveal = () => {
-    // Check for reduced motion to avoid unnecessary observation
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      document.querySelectorAll('.reveal').forEach(el => el.classList.add('is-visible'));
-      return;
-    }
-
-    document.querySelectorAll('.reveal').forEach(el => {
-      observer.observe(el);
-    });
-  };
-
-  // Run on load. If the boot screen is active, it runs silently in the background.
-  // The layout will render invisible until scrolled to anyway.
-  initReveal();
-</script>

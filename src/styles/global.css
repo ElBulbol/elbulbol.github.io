@@ -29,7 +29,72 @@ main#site-content > .mode-container > * {
 
 /* Global custom cursors are now handled by CustomCursor.astro */
 
+/*
+ * Scroll reveal — shared by every section (driven by src/scripts/reveal.ts).
+ * will-change is dropped once visible: a lingering transform/will-change would
+ * turn the element into a containing block and break position:fixed children
+ * (e.g. the wofi overlay inside the contest-platform card).
+ */
+.reveal {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+  transition:
+    opacity var(--dur-slow) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out);
+  will-change: opacity, transform;
+}
+
+.reveal.is-visible {
+  opacity: 1;
+  transform: none;
+  will-change: auto;
+}
+
+.reveal.delay-1 { transition-delay: calc(var(--stagger) * 2); }
+.reveal.delay-2 { transition-delay: calc(var(--stagger) * 4); }
+.reveal.delay-3 { transition-delay: calc(var(--stagger) * 6); }
+.reveal.delay-4 { transition-delay: calc(var(--stagger) * 8); }
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal { opacity: 1; transform: none; transition: none; will-change: auto; }
+}
+
 ::selection {
   background-color: var(--accent);
   color: var(--bg-base);
+}
+
+/*
+ * View Transitions (same-document, native API — no Astro router).
+ * Default timing for every transition: project filter, mode switch.
+ */
+::view-transition-group(*) {
+  animation-duration: var(--dur-med);
+  animation-timing-function: var(--ease-out);
+}
+
+/* GUI <-> terminal: the new mode wipes in as a circle from the switch button. */
+html[data-mode-transition]::view-transition-old(root) {
+  animation: mode-vt-recede var(--dur-slow) var(--ease-in-out) both;
+}
+
+html[data-mode-transition]::view-transition-new(root) {
+  animation: mode-vt-wipe var(--dur-slow) var(--ease-in-out) both;
+}
+
+@keyframes mode-vt-recede {
+  to { opacity: .35; transform: scale(.985); }
+}
+
+@keyframes mode-vt-wipe {
+  from { clip-path: circle(0 at 2.5rem 2rem); }
+  to { clip-path: circle(150vmax at 2.5rem 2rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
 }

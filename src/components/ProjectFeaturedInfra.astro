@@ -446,6 +446,17 @@ const { project } = Astro.props;
     return d.toTimeString().split(' ')[0];
   };
 
+  // Build a log line with DOM nodes (textContent only, no innerHTML sink).
+  const createLogLine = (msg: string) => {
+    const line = document.createElement('p');
+    line.className = 'log-line';
+    const time = document.createElement('span');
+    time.className = 'log-time';
+    time.textContent = getTime();
+    line.append(time, ` ${msg}`);
+    return line;
+  };
+
   logBodies.forEach(logBody => {
     const cursor = logBody.querySelector('.log-cursor');
     const container = logBody.closest('.featured-project');
@@ -464,10 +475,7 @@ const { project } = Astro.props;
           // Print to log
           const msg = el.getAttribute('data-log-msg');
           if (msg && cursor) {
-            const line = document.createElement('p');
-            line.className = 'log-line';
-            line.innerHTML = `<span class="log-time">${getTime()}</span> ${msg}`;
-            logBody.insertBefore(line, cursor);
+            logBody.insertBefore(createLogLine(msg), cursor);
             logBody.scrollTop = logBody.scrollHeight;
           }
           
@@ -481,10 +489,7 @@ const { project } = Astro.props;
         el.classList.add('is-visible');
         const msg = el.getAttribute('data-log-msg');
         if (msg && cursor) {
-          const line = document.createElement('p');
-          line.className = 'log-line';
-          line.innerHTML = `<span class="log-time">${getTime()}</span> ${msg}`;
-          logBody.insertBefore(line, cursor);
+          logBody.insertBefore(createLogLine(msg), cursor);
         }
       });
     } else {

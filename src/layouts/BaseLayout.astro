@@ -1,6 +1,21 @@
 ---
+/**
+ * BaseLayout — document shell shared by every page.
+ *
+ * Props:
+ *  - title / description: SEO + social preview text.
+ *  - intro (default true): render the BootScreen + ModeGate intro. Pages that
+ *    are deep links (e.g. /~/.config/belal_XD) pass `intro={false}`.
+ *
+ * Also owns: font preloads, the no-JS fallback stylesheet, and the
+ * "typed terminal heading" effect for section titles.
+ * The Content-Security-Policy <meta> is injected by Astro at build time
+ * (security.csp in astro.config.mjs), with hashes for every script/style.
+ */
 import '@fontsource-variable/jetbrains-mono';
 import '../styles/global.css';
+import jetbrainsLatinUrl from '@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url';
+import ztNatureUrl from '../assets/fonts/zt-nature-bold-subset.woff2?url';
 import BootScreen from '../components/BootScreen.astro';
 import ModeGate from '../components/ModeGate.astro';
 import CustomCursor from '../components/CustomCursor.astro';
@@ -8,12 +23,17 @@ import CustomCursor from '../components/CustomCursor.astro';
 interface Props {
   title?: string;
   description?: string;
+  intro?: boolean;
 }
 
 const {
   title = 'Belal Alshref — SOC Analyst & Cybersecurity',
   description = 'Cybersecurity portfolio of Belal Alshref — SOC Analyst and threat hunter.',
+  intro = true,
 } = Astro.props;
+
+const base = import.meta.env.BASE_URL;
+const canonicalUrl = new URL(Astro.url.pathname, Astro.site);
 ---
 
 <!doctype html>
@@ -23,15 +43,31 @@ const {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content={description} />
     <meta name="theme-color" content="#0a0a0a" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
 
-    <link rel="icon" type="image/png" href="/linux_fav_icon.png" />
-    <link rel="apple-touch-icon" href={`${import.meta.env.BASE_URL}linux_fav_icon.png`} />
+    <link rel="canonical" href={canonicalUrl} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta name="twitter:card" content="summary" />
+
+    <link rel="icon" type="image/png" href={`${base}linux_fav_icon.png`} />
+    <link rel="apple-touch-icon" href={`${base}linux_fav_icon.png`} />
+
+    <!-- Fonts needed for the first paint: UI mono + the hero display face. -->
+    <link rel="preload" href={jetbrainsLatinUrl} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={ztNatureUrl} as="font" type="font/woff2" crossorigin />
+
+    <!-- Without JS the mode gate can never open, so show the graphical site directly. -->
+    <noscript><link rel="stylesheet" href={`${base}noscript.css`} /></noscript>
 
     <title>{title}</title>
   </head>
   <body>
-    <BootScreen />
-    <ModeGate />
+    {intro && <BootScreen />}
+    {intro && <ModeGate />}
     <CustomCursor />
     <main id="site-content">
       <slot />
@@ -46,29 +82,27 @@ const {
     </style>
 
     <script>
+      /**
+       * Section headings type themselves in like shell commands the first time
+       * they scroll into view, and the section under the reading line (42% of
+       * the viewport) gets a blinking cursor. Both are driven purely by
+       * IntersectionObserver — no scroll/resize listeners, no layout reads.
+       */
       const reduceHeadingMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const graphicalSite = document.querySelector('#mode-graphical');
 
       if (!reduceHeadingMotion && graphicalSite) {
         const headings = [...graphicalSite.querySelectorAll('.heading-text, .footer-heading h2')] as HTMLElement[];
         const sections = [...new Set(headings.map((heading) => heading.closest('section, footer')).filter(Boolean))] as HTMLElement[];
-        let activeSection: HTMLElement | null = null;
+        let activeSection: Element | null = null;
 
-        const setActiveSection = (section: HTMLElement | null) => {
+        const setActiveSection = (section: Element | null) => {
+          if (section === activeSection) return;
           activeSection = section;
           headings.forEach((heading) => {
             const cursor = heading.querySelector('.terminal-heading-cursor');
             cursor?.classList.toggle('is-active', heading.closest('section, footer') === activeSection);
           });
-        };
-
-        const syncActiveSection = () => {
-          const marker = window.innerHeight * .42;
-          const section = sections.find((item) => {
-            const bounds = item.getBoundingClientRect();
-            return bounds.top <= marker && bounds.bottom > marker;
-          });
-          setActiveSection(section || null);
         };
 
         const typeHeading = (heading: HTMLElement) => {
@@ -108,22 +142,21 @@ const {
           });
         }, { rootMargin: '0px 0px -12% 0px', threshold: 0.2 });
 
+        // A 1px-tall "reading line" at 42% of the viewport: whichever section
+        // crosses it is the active one.
         const sectionObserver = new IntersectionObserver((entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) syncActiveSection();
-        }, { threshold: [0, .2, .5] });
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) setActiveSection(entry.target);
+            else if (entry.target === activeSection) setActiveSection(null);
+          });
+        }, { rootMargin: '-42% 0px -58% 0px', threshold: 0 });
 
         headings.forEach((heading) => headingObserver.observe(heading));
         sections.forEach((section) => sectionObserver.observe(section));
-        window.addEventListener('scroll', syncActiveSection, { passive: true });
-        window.addEventListener('resize', syncActiveSection, { passive: true });
 
         document.addEventListener('mode-selected', (event) => {
           const mode = (event as CustomEvent<{ mode: string }>).detail.mode;
-          if (mode === 'graphical') {
-            window.requestAnimationFrame(syncActiveSection);
-          } else {
-            setActiveSection(null);
-          }
+          if (mode !== 'graphical') setActiveSection(null);
         });
       }
     </script>

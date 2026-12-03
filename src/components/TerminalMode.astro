@@ -1,6 +1,16 @@
 ---
-import { terminalFS } from '../data/terminalFS.js';
-import { projects } from '../data/projects.js';
+/**
+ * TerminalMode — the "No, I use Linux" experience: a fake shell over a
+ * read-only virtual filesystem built from src/data/* (see terminalFS.js).
+ *
+ * Security notes:
+ *  - All output is built with DOM nodes + textContent; user input is never
+ *    parsed as HTML.
+ *  - Filesystem lookups use Object.hasOwn so names like `__proto__` or
+ *    `constructor` cannot resolve to Object.prototype members.
+ *  - The script is a normal bundled module (no define:vars), so it is
+ *    minified, cacheable, and covered by the CSP hashes Astro emits.
+ */
 ---
 
 <div id="mode-terminal" class="mode-container" aria-hidden="true">
@@ -19,6 +29,9 @@ import { projects } from '../data/projects.js';
     <div
       class="terminal-body"
       data-shell-output
+      role="log"
+      aria-live="polite"
+      aria-label="Terminal output"
       tabindex="-1"
     ></div>
 
@@ -43,23 +56,43 @@ import { projects } from '../data/projects.js';
 <style>
   #mode-terminal {
     display: none;
-    opacity: 0;
     min-height: 100vh;
     padding: 2rem;
-    transition: opacity 300ms ease;
   }
 
+  /* No fill-mode on purpose: a filled animation would override the
+     personal-mode "leaving" fade defined in index.astro. */
   #mode-terminal.is-visible {
     display: flex;
     align-items: center;
     justify-content: center;
-    animation: terminal-fade-in 300ms forwards;
+    animation: terminal-in var(--dur-med) var(--ease-out);
   }
 
-  @keyframes terminal-fade-in {
-    to {
-      opacity: 1;
-    }
+  #mode-terminal.is-visible .terminal-island {
+    animation: terminal-island-in var(--dur-slow) var(--ease-out);
+  }
+
+  /* During a View Transition the browser animates the swap itself. */
+  :global(html[data-mode-transition]) #mode-terminal.is-visible,
+  :global(html[data-mode-transition]) #mode-terminal.is-visible .terminal-island {
+    animation: none;
+  }
+
+  @keyframes terminal-in {
+    from { opacity: 0; }
+  }
+
+  @keyframes terminal-island-in {
+    from { opacity: 0; transform: translate3d(0, 12px, 0) scale(.985); }
+  }
+
+  .term-out-line.is-new {
+    animation: term-line-in var(--dur-fast) var(--ease-out);
+  }
+
+  @keyframes term-line-in {
+    from { opacity: 0; transform: translate3d(0, 3px, 0); }
   }
 
   .terminal-island {
@@ -181,1040 +214,374 @@ import { projects } from '../data/projects.js';
   }
 </style>
 
-<script define:vars={{ fsData: terminalFS, projectsData: projects }}>
-  console.log('[terminal] script start');
+<script>
+  import { terminalFS } from '../data/terminalFS.js';
+  import { projects } from '../data/projects.js';
 
-  const root = document.querySelector('[data-terminal-root]');
+  type FsNode =
+    | { type: 'file'; content: string }
+    | { type: 'dir' | 'secret'; children: Record<string, FsNode> };
+  type Child = string | Node;
 
-  if (!root) {
-    console.error('[terminal] root element not found');
-  } else {
-    const out = root.querySelector('[data-shell-output]');
-    const form = root.querySelector('[data-terminal-form]');
-    const input = root.querySelector('[data-terminal-input]');
-    const promptEl = root.querySelector('[data-terminal-prompt]');
-    const cwdEl = root.querySelector('[data-terminal-cwd]');
+  const fs = terminalFS as FsNode;
+  const projectsList = (Array.isArray(projects) ? projects : []) as Array<{
+    slug: string;
+    github?: string | null;
+    liveDemo?: string | null;
+  }>;
 
-    console.log('[terminal] elements', {
-      root,
-      out,
-      form,
-      input,
-      promptEl,
-      cwdEl,
+  const root = document.querySelector<HTMLElement>('[data-terminal-root]');
+  const out = root?.querySelector<HTMLElement>('[data-shell-output]');
+  const form = root?.querySelector<HTMLFormElement>('[data-terminal-form]');
+  const input = root?.querySelector<HTMLInputElement>('[data-terminal-input]');
+  const promptEl = root?.querySelector<HTMLElement>('[data-terminal-prompt]');
+  const cwdEl = root?.querySelector<HTMLElement>('[data-terminal-cwd]');
+
+  if (root && out && form && input && promptEl && cwdEl) {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let cwd: string[] = [];
+    const history: string[] = [];
+    let historyIndex = -1;
+    let booted = false;
+
+    /* ---------------------------------------------------------------- DOM */
+
+    const el = (tag: string, cls: string | null, ...children: Child[]) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      node.append(...children);
+      return node;
+    };
+    const hl = (text: string) => el('span', 'ls-file', text);
+    const pre = (text: string) => el('pre', 'cat-output', text);
+
+    const print = (content: Child | Child[], cls = '') => {
+      const line = el('div', `term-out-line${cls ? ` ${cls}` : ''}`, ...([] as Child[]).concat(content));
+      if (!reduceMotion) line.classList.add('is-new');
+      out.append(line);
+      out.scrollTop = out.scrollHeight;
+    };
+    const printError = (text: string) => print(text, 'term-error');
+
+    const echo = (command: string) => {
+      print([el('span', 'echo-prompt', promptEl.textContent || ''), ` ${command}`]);
+    };
+
+    /* --------------------------------------------------------------- PATH */
+
+    const pathLabel = () => (cwd.length ? `~/${cwd.join('/')}` : '~');
+
+    const updatePrompt = () => {
+      const label = pathLabel();
+      promptEl.textContent = `[belal@portfolio ${label}]$`;
+      cwdEl.textContent = label;
+    };
+
+    const getNode = (path: string[]): FsNode | null => {
+      let node: FsNode = fs;
+      for (const part of path) {
+        if (node.type === 'file' || !Object.hasOwn(node.children, part)) return null;
+        node = node.children[part];
+      }
+      return node;
+    };
+
+    const resolvePath = (raw: string): string[] => {
+      const value = String(raw || '').trim();
+      if (!value || value === '~' || value === '/') return [];
+
+      const isAbsolute = value.startsWith('/') || value.startsWith('~/');
+      const base = isAbsolute ? [] : [...cwd];
+      const cleaned = value.replace(/^~\/?/, '').replace(/^\/+/, '');
+
+      for (const part of cleaned.split('/').filter(Boolean)) {
+        if (part === '.') continue;
+        if (part === '..') {
+          base.pop();
+          continue;
+        }
+        base.push(part);
+      }
+      return base;
+    };
+
+    /* ------------------------------------------------------------ LISTING */
+
+    const isHidden = (name: string) => name.startsWith('.');
+
+    const listing = (node: FsNode, showHidden = false): Child[] => {
+      if (node.type === 'file') return ['(empty)'];
+      const entries = Object.entries(node.children).filter(([name]) => showHidden || !isHidden(name));
+      if (!entries.length) return ['(empty)'];
+      return entries.flatMap(([name, child], index) => [
+        index ? '  ' : '',
+        child.type === 'file' ? el('span', 'ls-file', name) : el('span', 'ls-dir', `${name}/`),
+      ]);
+    };
+
+    const renderTree = (node: FsNode, prefix = '', showHidden = false): string => {
+      if (node.type === 'file') return '';
+      const keys = Object.keys(node.children).filter((key) => showHidden || !isHidden(key));
+      return keys
+        .map((key, index) => {
+          const last = index === keys.length - 1;
+          const child = node.children[key];
+          const branch = `${prefix}${last ? '└── ' : '├── '}${child.type === 'file' ? key : `${key}/`}`;
+          const nested = child.type !== 'file' ? renderTree(child, `${prefix}${last ? '    ' : '│   '}`, showHidden) : '';
+          return nested ? `${branch}\n${nested}` : branch;
+        })
+        .join('\n');
+    };
+
+    /* ------------------------------------------------------------- HELP */
+
+    const HELP: Array<[string, string]> = [
+      ['help', 'show this list'],
+      ['ls [-a] [path]', 'list directory contents'],
+      ['cd [path]', 'change directory'],
+      ['cat <file>', 'print file contents'],
+      ['pwd', 'print working directory'],
+      ['whoami', 'about me'],
+      ['tree [-a]', 'show filesystem tree'],
+      ['history', 'command history'],
+      ['open <slug>', 'project links'],
+      ['contact', 'show contact info'],
+      ['neofetch', 'system info'],
+      ['clear', 'clear screen'],
+      ['gui', 'switch to graphical mode'],
+    ];
+
+    const switchToGui = () => {
+      print('switching to graphical mode…');
+      window.setTimeout(() => {
+        sessionStorage.setItem('portfolio-mode', 'graphical');
+        document.dispatchEvent(new CustomEvent('mode-selected', { detail: { mode: 'graphical' } }));
+      }, 200);
+    };
+
+    /* ------------------------------------------------------------ COMMANDS */
+
+    const run = (raw: string) => {
+      const commandLine = raw.trim();
+      if (!commandLine) return;
+
+      echo(raw);
+      history.push(raw);
+      historyIndex = history.length;
+
+      const [command, ...args] = commandLine.split(/\s+/);
+      const flags = args.filter((a) => a.startsWith('-'));
+      const arg = args.filter((a) => !a.startsWith('-')).join(' ');
+      const showHidden = flags.some((flag) => flag.includes('a'));
+
+      switch (command) {
+        case 'help':
+          print(HELP.flatMap(([cmd, description], index) => [index ? '\n' : '', '  ', hl(cmd), ` — ${description}`]));
+          break;
+
+        case 'ls': {
+          const node = getNode(arg ? resolvePath(arg) : cwd);
+          if (!node) {
+            printError(`ls: cannot access '${arg}': No such file or directory`);
+          } else if (node.type === 'file') {
+            print(arg || pathLabel());
+          } else {
+            print(listing(node, showHidden));
+          }
+          break;
+        }
+
+        case 'cd': {
+          if (!arg || arg === '~' || arg === '/') {
+            cwd = [];
+            updatePrompt();
+            break;
+          }
+          const target = resolvePath(arg);
+          const node = getNode(target);
+          if (!node) {
+            printError(`cd: no such file or directory: ${arg}`);
+          } else if (node.type === 'secret') {
+            print('accessing restricted path… requesting confirmation.');
+            document.dispatchEvent(new CustomEvent('personal-space-enter'));
+          } else if (node.type === 'file') {
+            printError(`cd: not a directory: ${arg}`);
+          } else {
+            cwd = target;
+            updatePrompt();
+          }
+          break;
+        }
+
+        case 'cat': {
+          if (!arg) {
+            printError('usage: cat <file>');
+            break;
+          }
+          const node = getNode(resolvePath(arg));
+          if (!node) {
+            printError(`cat: ${arg}: No such file or directory`);
+          } else if (node.type === 'secret') {
+            print(['this file requires interactive confirmation. try: ', hl('cd .config/belal_XD')]);
+          } else if (node.type === 'dir') {
+            printError(`cat: ${arg}: Is a directory`);
+          } else {
+            print(pre(node.content || ''));
+          }
+          break;
+        }
+
+        case 'pwd':
+          print(pathLabel());
+          break;
+
+        case 'whoami':
+          print(['belal — SOC Analyst & Cybersecurity student. Run ', hl('cat about.txt'), ' for more.']);
+          break;
+
+        case 'tree':
+          print(pre(`~\n${renderTree(fs, '', showHidden)}`));
+          break;
+
+        case 'history':
+          print(history.map((entry, index) => `${index + 1}  ${entry}`).join('\n') || '(empty)');
+          break;
+
+        case 'contact':
+          run('cat contact.txt');
+          // run() recorded the synthetic `cat` call; keep history honest.
+          history.pop();
+          historyIndex = history.length;
+          break;
+
+        case 'open': {
+          if (!arg) {
+            printError('usage: open <slug>');
+            break;
+          }
+          const project = projectsList.find((item) => item.slug === arg);
+          if (!project) {
+            printError(`open: unknown project '${arg}'. try 'ls projects'`);
+            break;
+          }
+          const links = [
+            project.github ? `github: ${project.github}` : null,
+            project.liveDemo ? `demo: ${project.liveDemo}` : null,
+          ].filter(Boolean).join('\n');
+          print(pre(links || 'no public links yet.'));
+          break;
+        }
+
+        case 'neofetch':
+          print(pre('belal@portfolio\n-----------------\nOS: Arch Linux\nWM: sway\nTerminal: foot\nShell: portfolio-sh\nRole: SOC Analyst & Cybersecurity Student'));
+          break;
+
+        case 'sudo':
+          printError('belal is not in the sudoers file. This incident will be reported.');
+          break;
+
+        case 'clear':
+          out.replaceChildren();
+          break;
+
+        case 'gui':
+        case 'exit':
+        case 'back':
+        case 'logout':
+          switchToGui();
+          break;
+
+        default:
+          printError(`command not found: ${command} (try 'help')`);
+      }
+    };
+
+    /* ------------------------------------------------------ TAB COMPLETION */
+
+    const COMMANDS = ['help', 'ls', 'cd', 'cat', 'pwd', 'whoami', 'tree', 'history', 'open', 'contact', 'neofetch', 'clear', 'gui', 'exit'];
+
+    const showMatches = (matches: string[]) => print(matches.join('  '));
+
+    const complete = () => {
+      const parts = input.value.split(' ');
+      const last = parts.at(-1) || '';
+
+      if (parts.length === 1) {
+        const matches = COMMANDS.filter((cmd) => cmd.startsWith(last));
+        if (matches.length === 1) input.value = `${matches[0]} `;
+        else if (matches.length > 1) showMatches(matches);
+        return;
+      }
+
+      // Path-aware completion: `projects/ho<Tab>` completes inside projects/.
+      const slash = last.lastIndexOf('/');
+      const dirPart = slash >= 0 ? last.slice(0, slash + 1) : '';
+      const namePart = slash >= 0 ? last.slice(slash + 1) : last;
+      const dirNode = getNode(dirPart ? resolvePath(dirPart) : cwd);
+      if (!dirNode || dirNode.type !== 'dir') return;
+
+      const matches = Object.keys(dirNode.children).filter(
+        (name) => name.startsWith(namePart) && (namePart.startsWith('.') || !isHidden(name)),
+      );
+
+      if (matches.length === 1) {
+        const child = dirNode.children[matches[0]];
+        parts[parts.length - 1] = `${dirPart}${matches[0]}${child.type === 'dir' ? '/' : ''}`;
+        input.value = parts.join(' ');
+      } else if (matches.length > 1) {
+        showMatches(matches);
+      }
+    };
+
+    /* --------------------------------------------------------------- INPUT */
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const value = input.value;
+      input.value = '';
+      run(value);
     });
 
-    if (!out || !form || !input || !promptEl || !cwdEl) {
-      console.error(
-        '[terminal] required DOM elements are missing'
-      );
-    } else {
-      console.log('[terminal] all elements found');
-
-      const fs = fsData;
-      const projectsList = Array.isArray(projectsData)
-        ? projectsData
-        : [];
-
-      let cwd = [];
-      let history = [];
-      let historyIndex = -1;
-      let booted = false;
-
-      /*
-       * --------------------------------------------------------
-       * PATH
-       * --------------------------------------------------------
-       */
-
-      const pathLabel = () =>
-        cwd.length
-          ? '~/' + cwd.join('/')
-          : '~';
-
-      const updatePrompt = () => {
-        const label = pathLabel();
-
-        promptEl.textContent =
-          `[belal@portfolio ${label}]$`;
-
-        cwdEl.textContent = label;
-      };
-
-      /*
-       * --------------------------------------------------------
-       * FILESYSTEM
-       * --------------------------------------------------------
-       */
-
-      const getNode = (path) => {
-        let node = fs;
-
-        for (const part of path) {
-          if (
-            !node ||
-            node.type === 'file' ||
-            !node.children ||
-            !node.children[part]
-          ) {
-            return null;
-          }
-
-          node = node.children[part];
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (historyIndex > 0) {
+          historyIndex--;
+          input.value = history[historyIndex] || '';
         }
-
-        return node;
-      };
-
-      const resolvePath = (raw) => {
-        raw = String(raw || '').trim();
-
-        if (
-          !raw ||
-          raw === '~' ||
-          raw === '/'
-        ) {
-          return [];
-        }
-
-        const isAbsolute =
-          raw.startsWith('/') ||
-          raw === '~' ||
-          raw.startsWith('~/');
-
-        const base = isAbsolute
-          ? []
-          : [...cwd];
-
-        const cleaned = raw
-          .replace(/^~\/?/, '')
-          .replace(/^\/+/, '');
-
-        for (
-          const part of cleaned
-            .split('/')
-            .filter(Boolean)
-        ) {
-          if (part === '.') {
-            continue;
-          }
-
-          if (part === '..') {
-            if (base.length > 0) {
-              base.pop();
-            }
-
-            continue;
-          }
-
-          base.push(part);
-        }
-
-        return base;
-      };
-
-      /*
-       * --------------------------------------------------------
-       * OUTPUT
-       * --------------------------------------------------------
-       */
-
-      const esc = (value) =>
-        String(value)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#039;');
-
-      const print = (
-        html,
-        cls = ''
-      ) => {
-        const line =
-          document.createElement('div');
-
-        line.className =
-          `term-out-line ${cls}`;
-
-        line.innerHTML = html;
-
-        out.appendChild(line);
-
-        out.scrollTop =
-          out.scrollHeight;
-      };
-
-      const echo = (command) => {
-        print(
-          `<span class="echo-prompt">${esc(
-            promptEl.textContent || ''
-          )}</span> ${esc(command)}`
-        );
-      };
-
-      /*
-       * --------------------------------------------------------
-       * LS
-       * --------------------------------------------------------
-       */
-
-      const isHidden = (name) =>
-        name.startsWith('.');
-
-      const listing = (
-        node,
-        showHidden = false
-      ) => {
-        if (!node?.children) {
-          return '(empty)';
-        }
-
-        const entries =
-          Object.entries(node.children)
-            .filter(
-              ([name]) =>
-                showHidden ||
-                !isHidden(name)
-            )
-            .map(
-              ([name, child]) =>
-                child.type === 'file'
-                  ? `<span class="ls-file">${esc(
-                      name
-                    )}</span>`
-                  : `<span class="ls-dir">${esc(
-                      name
-                    )}/</span>`
-            );
-
-        return (
-          entries.join('  ') ||
-          '(empty)'
-        );
-      };
-
-      /*
-       * --------------------------------------------------------
-       * TREE
-       * --------------------------------------------------------
-       */
-
-      const renderTree = (
-        node,
-        prefix = '',
-        showHidden = false
-      ) => {
-        if (
-          !node ||
-          node.type === 'file' ||
-          !node.children
-        ) {
-          return '';
-        }
-
-        const keys =
-          Object.keys(node.children)
-            .filter(
-              (key) =>
-                showHidden ||
-                !isHidden(key)
-            );
-
-        return keys
-          .map((key, index) => {
-            const last =
-              index === keys.length - 1;
-
-            const child =
-              node.children[key];
-
-            const branch =
-              prefix +
-              (last ? '└── ' : '├── ') +
-              (
-                child.type === 'file'
-                  ? key
-                  : `${key}/`
-              );
-
-            const nested =
-              child.type !== 'file'
-                ? renderTree(
-                    child,
-                    prefix +
-                      (
-                        last
-                          ? '    '
-                          : '│   '
-                      ),
-                    showHidden
-                  )
-                : '';
-
-            return nested
-              ? `${branch}\n${nested}`
-              : branch;
-          })
-          .join('\n');
-      };
-
-      /*
-       * --------------------------------------------------------
-       * HELP
-       * --------------------------------------------------------
-       */
-
-      const HELP = [
-        ['help', 'show this list'],
-        ['ls [-a] [path]', 'list directory contents'],
-        ['cd [path]', 'change directory'],
-        ['cat <file>', 'print file contents'],
-        ['pwd', 'print working directory'],
-        ['whoami', 'about me'],
-        ['tree [-a]', 'show filesystem tree'],
-        ['history', 'command history'],
-        ['open <slug>', 'project links'],
-        ['contact', 'show contact info'],
-        ['neofetch', 'system info'],
-        ['clear', 'clear screen'],
-        ['gui', 'switch to graphical mode'],
-      ];
-
-      /*
-       * --------------------------------------------------------
-       * COMMAND EXECUTION
-       * --------------------------------------------------------
-       */
-
-      const run = (raw) => {
-        const commandLine = raw.trim();
-
-        if (!commandLine) {
-          return;
-        }
-
-        echo(raw);
-
-        history.push(raw);
-        historyIndex = history.length;
-
-        const parts =
-          commandLine.split(/\s+/);
-
-        const command = parts[0];
-        const args = parts.slice(1);
-
-        const flags =
-          args.filter((arg) =>
-            arg.startsWith('-')
-          );
-
-        const positional =
-          args.filter(
-            (arg) =>
-              !arg.startsWith('-')
-          );
-
-        const arg =
-          positional.join(' ');
-
-        switch (command) {
-          /*
-           * HELP
-           */
-
-          case 'help':
-            print(
-              HELP
-                .map(
-                  ([cmd, description]) =>
-                    `&nbsp;&nbsp;<span class="ls-file">${esc(
-                      cmd
-                    )}</span> — ${esc(
-                      description
-                    )}`
-                )
-                .join('<br>')
-            );
-
-            break;
-
-          /*
-           * LS
-           */
-
-          case 'ls': {
-            const showHidden =
-              flags.some((flag) =>
-                flag.includes('a')
-              );
-
-            const target =
-              arg
-                ? resolvePath(arg)
-                : cwd;
-
-            const node =
-              getNode(target);
-
-            if (!node) {
-              print(
-                `ls: cannot access '${esc(
-                  arg
-                )}': No such file or directory`,
-                'term-error'
-              );
-
-              break;
-            }
-
-            if (node.type === 'file') {
-              print(
-                esc(
-                  arg ||
-                    pathLabel()
-                )
-              );
-
-              break;
-            }
-
-            print(
-              listing(
-                node,
-                showHidden
-              )
-            );
-
-            break;
-          }
-
-          /*
-           * CD
-           */
-
-          case 'cd': {
-            if (
-              !arg ||
-              arg === '~' ||
-              arg === '/'
-            ) {
-              cwd = [];
-              updatePrompt();
-
-              break;
-            }
-
-            const target =
-              resolvePath(arg);
-
-            const node =
-              getNode(target);
-
-            if (!node) {
-              print(
-                `cd: no such file or directory: ${esc(
-                  arg
-                )}`,
-                'term-error'
-              );
-
-              break;
-            }
-
-            /*
-             * Secret directory
-             */
-
-            if (node.type === 'secret') {
-              print(
-                'accessing restricted path… requesting confirmation.'
-              );
-
-              document.dispatchEvent(
-                new CustomEvent(
-                  'personal-space-enter'
-                )
-              );
-
-              break;
-            }
-
-            /*
-             * File
-             */
-
-            if (node.type === 'file') {
-              print(
-                `cd: not a directory: ${esc(
-                  arg
-                )}`,
-                'term-error'
-              );
-
-              break;
-            }
-
-            cwd = target;
-
-            updatePrompt();
-
-            break;
-          }
-
-          /*
-           * CAT
-           */
-
-          case 'cat': {
-            if (!arg) {
-              print(
-                'usage: cat &lt;file&gt;',
-                'term-error'
-              );
-
-              break;
-            }
-
-            const target =
-              resolvePath(arg);
-
-            const node =
-              getNode(target);
-
-            if (!node) {
-              print(
-                `cat: ${esc(
-                  arg
-                )}: No such file or directory`,
-                'term-error'
-              );
-
-              break;
-            }
-
-            /*
-             * Secret file
-             */
-
-            if (
-              node.type === 'secret'
-            ) {
-              print(
-                'this file requires interactive confirmation. ' +
-                'try: <span class="ls-file">' +
-                'cd .config/belal_XD' +
-                '</span>'
-              );
-
-              break;
-            }
-
-            /*
-             * Directory
-             */
-
-            if (node.type === 'dir') {
-              print(
-                `cat: ${esc(
-                  arg
-                )}: Is a directory`,
-                'term-error'
-              );
-
-              break;
-            }
-
-            /*
-             * File
-             */
-
-            print(
-              `<pre class="cat-output">${esc(
-                node.content || ''
-              )}</pre>`
-            );
-
-            break;
-          }
-
-          /*
-           * PWD
-           */
-
-          case 'pwd':
-            print(
-              esc(pathLabel())
-            );
-
-            break;
-
-          /*
-           * WHOAMI
-           */
-
-          case 'whoami':
-            print(
-              'belal — SOC Analyst &amp; Cybersecurity student. ' +
-              'Run <span class="ls-file">cat about.txt</span> for more.'
-            );
-
-            break;
-
-          /*
-           * TREE
-           */
-
-          case 'tree': {
-            const showHidden =
-              flags.some((flag) =>
-                flag.includes('a')
-              );
-
-            print(
-              `<pre class="cat-output">~\n${esc(
-                renderTree(
-                  fs,
-                  '',
-                  showHidden
-                )
-              )}</pre>`
-            );
-
-            break;
-          }
-
-          /*
-           * HISTORY
-           */
-
-          case 'history':
-            print(
-              history
-                .map(
-                  (entry, index) =>
-                    `${index + 1}  ${esc(
-                      entry
-                    )}`
-                )
-                .join('<br>') ||
-                '(empty)'
-            );
-
-            break;
-
-          /*
-           * CONTACT
-           */
-
-          case 'contact':
-            run('cat contact.txt');
-
-            /*
-             * `run()` already adds the fake
-             * cat command to history, so remove it.
-             */
-
-            history.pop();
-            historyIndex =
-              history.length;
-
-            break;
-
-          /*
-           * OPEN PROJECT
-           */
-
-          case 'open': {
-            if (!arg) {
-              print(
-                'usage: open &lt;slug&gt;',
-                'term-error'
-              );
-
-              break;
-            }
-
-            const project =
-              projectsList.find(
-                (item) =>
-                  item.slug === arg
-              );
-
-            if (!project) {
-              print(
-                `open: unknown project '${esc(
-                  arg
-                )}'. try 'ls projects'`,
-                'term-error'
-              );
-
-              break;
-            }
-
-            const links = [
-              project.github
-                ? `github: ${project.github}`
-                : null,
-
-              project.liveDemo
-                ? `demo: ${project.liveDemo}`
-                : null,
-            ]
-              .filter(Boolean)
-              .join('\n');
-
-            print(
-              `<pre class="cat-output">${esc(
-                links ||
-                  'no public links yet.'
-              )}</pre>`
-            );
-
-            break;
-          }
-
-          /*
-           * NEOFETCH
-           */
-
-          case 'neofetch':
-            print(
-              `<pre class="cat-output">belal@portfolio
------------------
-OS: Arch Linux
-WM: sway
-Terminal: foot
-Shell: portfolio-sh
-Role: SOC Analyst &amp; Cybersecurity Student</pre>`
-            );
-
-            break;
-
-          /*
-           * SUDO
-           */
-
-          case 'sudo':
-            print(
-              'belal is not in the sudoers file. This incident will be reported.',
-              'term-error'
-            );
-
-            break;
-
-          /*
-           * CLEAR
-           */
-
-          case 'clear':
-            out.replaceChildren();
-
-            break;
-
-          /*
-           * GUI / EXIT
-           */
-
-          case 'gui':
-          case 'exit':
-          case 'back':
-          case 'logout':
-            print(
-              'switching to graphical mode…'
-            );
-
-            setTimeout(() => {
-              sessionStorage.setItem(
-                'portfolio-mode',
-                'graphical'
-              );
-
-              document.dispatchEvent(
-                new CustomEvent(
-                  'mode-selected',
-                  {
-                    detail: {
-                      mode: 'graphical',
-                    },
-                  }
-                )
-              );
-            }, 200);
-
-            break;
-
-          /*
-           * UNKNOWN COMMAND
-           */
-
-          default:
-            print(
-              `command not found: ${esc(
-                command
-              )} (try 'help')`,
-              'term-error'
-            );
-        }
-      };
-
-      /*
-       * --------------------------------------------------------
-       * TAB COMPLETION
-       * --------------------------------------------------------
-       */
-
-      const completions = [
-        'help',
-        'ls',
-        'cd',
-        'cat',
-        'pwd',
-        'whoami',
-        'tree',
-        'history',
-        'open',
-        'contact',
-        'neofetch',
-        'clear',
-        'gui',
-        'exit',
-      ];
-
-      const complete = () => {
-        const value =
-          input.value;
-
-        const parts =
-          value.split(' ');
-
-        const last =
-          parts.at(-1) || '';
-
-        /*
-         * Command completion
-         */
-
-        if (parts.length === 1) {
-          const matches =
-            completions.filter(
-              (cmd) =>
-                cmd.startsWith(last)
-            );
-
-          if (matches.length === 1) {
-            input.value =
-              `${matches[0]} `;
-          } else if (
-            matches.length > 1
-          ) {
-            print(
-              matches.join('  ')
-            );
-          }
-
-          return;
-        }
-
-        /*
-         * Filesystem completion
-         */
-
-        const node =
-          getNode(cwd);
-
-        if (
-          !node?.children
-        ) {
-          return;
-        }
-
-        const matches =
-          Object.keys(
-            node.children
-          ).filter(
-            (name) =>
-              name.startsWith(last) &&
-              !isHidden(name)
-          );
-
-        if (matches.length === 1) {
-          parts[
-            parts.length - 1
-          ] = matches[0];
-
-          input.value =
-            parts.join(' ');
-        } else if (
-          matches.length > 1
-        ) {
-          print(
-            matches.join('  ')
-          );
-        }
-      };
-
-      /*
-       * --------------------------------------------------------
-       * FORM
-       * --------------------------------------------------------
-       */
-
-      form.addEventListener(
-        'submit',
-        (event) => {
-          event.preventDefault();
-
-          console.log(
-            '[terminal] submit:',
-            input.value
-          );
-
-          const value =
-            input.value;
-
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (historyIndex < history.length - 1) {
+          historyIndex++;
+          input.value = history[historyIndex] || '';
+        } else {
+          historyIndex = history.length;
           input.value = '';
-
-          run(value);
         }
-      );
+      } else if (event.key === 'Tab') {
+        event.preventDefault();
+        complete();
+      } else if (event.key === 'l' && event.ctrlKey) {
+        event.preventDefault();
+        out.replaceChildren();
+      }
+    });
 
-      /*
-       * --------------------------------------------------------
-       * KEYBOARD
-       * --------------------------------------------------------
-       */
+    // Click anywhere in the window to type — unless the user is selecting text.
+    root.addEventListener('click', () => {
+      if (!window.getSelection()?.toString()) input.focus();
+    });
 
-      input.addEventListener(
-        'keydown',
-        (event) => {
-          /*
-           * History up
-           */
+    updatePrompt();
 
-          if (
-            event.key === 'ArrowUp'
-          ) {
-            event.preventDefault();
-
-            if (
-              historyIndex > 0
-            ) {
-              historyIndex--;
-
-              input.value =
-                history[
-                  historyIndex
-                ] || '';
-            }
-
-            return;
-          }
-
-          /*
-           * History down
-           */
-
-          if (
-            event.key === 'ArrowDown'
-          ) {
-            event.preventDefault();
-
-            if (
-              historyIndex <
-              history.length - 1
-            ) {
-              historyIndex++;
-
-              input.value =
-                history[
-                  historyIndex
-                ] || '';
-            } else {
-              historyIndex =
-                history.length;
-
-              input.value = '';
-            }
-
-            return;
-          }
-
-          /*
-           * Tab completion
-           */
-
-          if (
-            event.key === 'Tab'
-          ) {
-            event.preventDefault();
-
-            complete();
-
-            return;
-          }
-        }
-      );
-
-      /*
-       * --------------------------------------------------------
-       * FOCUS
-       * --------------------------------------------------------
-       */
-
-      root.addEventListener(
-        'click',
-        () => {
-          input.focus();
-        }
-      );
-
-      /*
-       * --------------------------------------------------------
-       * INITIAL STATE
-       * --------------------------------------------------------
-       */
-
-      updatePrompt();
-
-      /*
-       * --------------------------------------------------------
-       * MODE SWITCHING
-       * --------------------------------------------------------
-       */
-
-      document.addEventListener(
-        'mode-selected',
-        (event) => {
-          if (
-            event.detail?.mode !==
-            'terminal'
-          ) {
-            return;
-          }
-
-          if (!booted) {
-            booted = true;
-
-            print(
-              'Welcome to <span class="ls-file">' +
-              'belal@portfolio' +
-              '</span>. Type <span class="ls-file">' +
-              'help' +
-              '</span> to get started.'
-            );
-          }
-
-          setTimeout(() => {
-            input.focus();
-          }, 50);
-        }
-      );
-
-      console.log(
-        '[terminal] fully initialized'
-      );
-    }
+    document.addEventListener('mode-selected', (event) => {
+      if ((event as CustomEvent<{ mode: string }>).detail?.mode !== 'terminal') return;
+      if (!booted) {
+        booted = true;
+        print(['Welcome to ', hl('belal@portfolio'), '. Type ', hl('help'), ' to get started.']);
+      }
+      window.setTimeout(() => input.focus(), 50);
+    });
   }
 </script>

@@ -43,6 +43,16 @@
   --transition-instant: 80ms;
   --transition-boot: 250ms;
 
+  /* motion — one shared vocabulary so every animation feels like the same system */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);      /* default: fast start, soft landing */
+  --ease-in-out: cubic-bezier(.65, 0, .35, 1);  /* symmetric moves (wipes, crossfades) */
+  --ease-in: cubic-bezier(.55, 0, 1, .45);      /* exits that should get out of the way */
+  --ease-snap: cubic-bezier(.3, 1.4, .5, 1);    /* tiny overshoot for "selected" feedback */
+  --dur-fast: 160ms;
+  --dur-med: 320ms;
+  --dur-slow: 560ms;
+  --stagger: 70ms;
+
   /* z-index layers */
   --z-cursor: 9999;
   --z-boot: 9000;

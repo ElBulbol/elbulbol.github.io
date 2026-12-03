@@ -1,21 +1,40 @@
 ---
 /**
- * ModeGate — Y/N branch prompt shown after boot sequence.
- * Intercepts the user before showing the main site.
+ * ModeGate — the Y/N prompt shown after the boot sequence.
+ *
+ * Output: dispatches `mode-selected` with `{ mode: 'graphical' | 'terminal' }`
+ * and remembers the answer in sessionStorage ('portfolio-mode').
+ *
+ * Input: Y / N keys, ↑/↓ + Enter, Tab (focus stays inside the dialog), or a
+ * click. The question types itself in; the chosen answer is echoed back
+ * (`> y`) before the gate dissolves into the selected mode.
  */
 ---
 
-<div id="mode-gate" class="mode-gate" aria-hidden="true">
+<div
+  id="mode-gate"
+  class="mode-gate"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="mode-gate-title"
+  aria-hidden="true"
+  inert
+>
   <div class="mode-prompt">
-    <p class="prompt-text">Are you a Windows user?</p>
+    <p class="prompt-text" id="mode-gate-title">
+      <span class="sr-only">Are you a Windows user?</span>
+      <span class="prompt-typed" data-gate-typed aria-hidden="true">Are you a Windows user?</span><span class="prompt-caret" aria-hidden="true"></span>
+    </p>
     <div class="prompt-options">
-      <button class="mode-btn" data-mode="graphical">
-        <span class="key-hint">[Y]</span> Yes, I can only use GUI (skill issue)
+      <button type="button" class="mode-btn" data-mode="graphical">
+        <span class="key-hint">[Y]</span> Yes, I am a Windows user (GUI)
       </button>
-      <button class="mode-btn" data-mode="terminal">
+      <button type="button" class="mode-btn" data-mode="terminal">
         <span class="key-hint">[N]</span> No, I use Linux (Terminal)
       </button>
     </div>
+    <p class="prompt-echo" data-gate-echo aria-hidden="true"></p>
+    <p class="prompt-help" aria-hidden="true">↑/↓ select · enter confirm · or press y / n</p>
   </div>
 </div>
 
@@ -30,29 +49,66 @@
     justify-content: center;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 300ms ease;
+    transition: opacity var(--dur-med) var(--ease-out);
   }
 
-  /* Show the gate */
   .mode-gate.is-active {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  /* Leaving: the backdrop fades while the panel drops back, revealing the
+     chosen mode that is already rendering underneath. */
+  .mode-gate.is-leaving {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-med) var(--ease-in) 60ms;
   }
 
   .mode-prompt {
     background-color: var(--bg-panel-solid);
     border: 1px solid var(--border);
     border-radius: var(--radius-structural);
+    box-shadow: 0 24px 80px rgba(0, 0, 0, .45);
     padding: 2rem;
     text-align: center;
     max-width: 500px;
     width: 90%;
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(.98);
+    transition:
+      opacity var(--dur-med) var(--ease-out),
+      transform var(--dur-slow) var(--ease-out);
+  }
+
+  .mode-gate.is-active .mode-prompt {
+    opacity: 1;
+    transform: none;
+  }
+
+  .mode-gate.is-leaving .mode-prompt {
+    opacity: 0;
+    transform: scale(.96);
+    transition:
+      opacity var(--dur-fast) var(--ease-in),
+      transform var(--dur-med) var(--ease-in);
   }
 
   .prompt-text {
     font-size: var(--font-size-xl);
     color: var(--text-primary);
     margin-bottom: 2rem;
+    min-height: 1.6em;
+  }
+
+  .prompt-caret {
+    background: var(--accent);
+    display: inline-block;
+    height: 1em;
+    margin-left: .15em;
+    vertical-align: -.12em;
+    width: .55em;
+    animation: gate-caret 1s steps(1, end) infinite;
   }
 
   .prompt-options {
@@ -62,6 +118,7 @@
   }
 
   .mode-btn {
+    position: relative;
     background: none;
     border: 1px solid var(--border-strong);
     padding: 1rem;
@@ -69,7 +126,31 @@
     border-radius: 4px;
     cursor: pointer;
     text-align: left;
-    transition: border-color var(--transition-instant), color var(--transition-instant);
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+    transition:
+      opacity var(--dur-med) var(--ease-out),
+      transform var(--dur-med) var(--ease-out),
+      border-color var(--transition-instant),
+      color var(--transition-instant),
+      background-color var(--dur-fast) var(--ease-out);
+  }
+
+  /* Staggered entrance once the gate opens. */
+  .mode-gate.is-active .mode-btn { opacity: 1; transform: none; }
+  .mode-gate.is-active .mode-btn:nth-child(1) { transition-delay: calc(var(--stagger) * 2), calc(var(--stagger) * 2), 0s, 0s, 0s; }
+  .mode-gate.is-active .mode-btn:nth-child(2) { transition-delay: calc(var(--stagger) * 3), calc(var(--stagger) * 3), 0s, 0s, 0s; }
+
+  /* Focused option gets a terminal-style "selection" marker. */
+  .mode-btn::before {
+    content: '>';
+    color: var(--accent);
+    left: -1.1rem;
+    opacity: 0;
+    position: absolute;
+    top: 50%;
+    transform: translate3d(-4px, -50%, 0);
+    transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
   }
 
   .mode-btn:hover, .mode-btn:focus-visible {
@@ -78,88 +159,169 @@
     outline: none;
   }
 
+  .mode-btn:focus-visible::before { opacity: 1; transform: translate3d(0, -50%, 0); }
+
+  .mode-btn.is-selected {
+    background-color: rgba(122, 162, 247, .12);
+    border-color: var(--accent);
+    color: var(--text-primary);
+    animation: gate-select var(--dur-med) var(--ease-snap);
+  }
+
+  .mode-gate .mode-btn.is-dimmed { opacity: .35; }
+
   .key-hint {
     color: var(--term-yellow);
     font-weight: 700;
     margin-right: 0.5rem;
   }
 
+  .prompt-echo {
+    color: var(--term-green);
+    font-size: var(--font-size-sm);
+    margin-top: 1rem;
+    min-height: 1.6em;
+    text-align: left;
+  }
+
+  .prompt-help {
+    color: var(--text-muted-2);
+    font-size: 11px;
+    margin-top: .25rem;
+  }
+
+  .sr-only {
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
+
+  /* Keyboard hint is noise on touch-only devices. */
+  @media (hover: none) and (pointer: coarse) {
+    .prompt-help { display: none; }
+  }
+
+  @keyframes gate-caret { 50% { opacity: 0; } }
+
+  @keyframes gate-select {
+    40% { transform: scale(1.015); }
+  }
+
   @media (prefers-reduced-motion: reduce) {
-    .mode-gate {
-      transition: none;
-    }
+    .mode-gate, .mode-prompt, .mode-btn { transition: none; }
+    .mode-prompt, .mode-btn { opacity: 1; transform: none; }
+    .prompt-caret, .mode-btn.is-selected { animation: none; }
   }
 </style>
 
 <script>
   const MODE_KEY = 'portfolio-mode';
+  const BOOT_KEY = 'portfolio-boot-complete';
   const gate = document.getElementById('mode-gate');
-  const btns = document.querySelectorAll('.mode-btn');
+  const btns = [...document.querySelectorAll<HTMLButtonElement>('.mode-btn')];
+  const typedEl = document.querySelector<HTMLElement>('[data-gate-typed]');
+  const echoEl = document.querySelector<HTMLElement>('[data-gate-echo]');
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const question = typedEl?.textContent || '';
 
   let gateActive = false;
 
-  // Listen for the boot-complete event from BootScreen.astro
+  const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, reduceMotion ? 0 : ms));
+
+  const typeQuestion = async () => {
+    if (!typedEl || reduceMotion) return;
+    typedEl.textContent = '';
+    await wait(160);
+    for (let i = 1; i <= question.length; i++) {
+      typedEl.textContent = question.slice(0, i);
+      await wait(26);
+    }
+  };
+
+  const dispatchMode = (mode: string) => {
+    document.dispatchEvent(new CustomEvent('mode-selected', { detail: { mode } }));
+  };
+
+  const openGate = () => {
+    if (!gate || gateActive) return;
+    gateActive = true;
+    gate.removeAttribute('inert');
+    gate.removeAttribute('aria-hidden');
+    gate.classList.add('is-active');
+    btns[0]?.focus({ preventScroll: true });
+    typeQuestion();
+  };
+
+  const selectMode = async (mode: string) => {
+    if (!gate || !gateActive) return;
+    gateActive = false;
+    sessionStorage.setItem(MODE_KEY, mode);
+
+    // Feedback: highlight the choice and echo it like a shell answer.
+    btns.forEach((btn) => {
+      const chosen = btn.dataset.mode === mode;
+      btn.classList.toggle('is-selected', chosen);
+      btn.classList.toggle('is-dimmed', !chosen);
+    });
+    if (echoEl) echoEl.textContent = `> ${mode === 'graphical' ? 'y' : 'n'}`;
+    await wait(380);
+
+    // Start rendering the chosen mode underneath while the gate dissolves.
+    dispatchMode(mode);
+    gate.classList.add('is-leaving');
+    await wait(420);
+
+    gate.classList.remove('is-active', 'is-leaving');
+    gate.setAttribute('aria-hidden', 'true');
+    gate.setAttribute('inert', '');
+  };
+
+  // Fresh visit: BootScreen finishes, then we either ask or replay the answer.
   document.addEventListener('boot-complete', () => {
-    checkMode();
+    const savedMode = sessionStorage.getItem(MODE_KEY);
+    if (savedMode) dispatchMode(savedMode);
+    else openGate();
   });
 
-  // Also check on load in case boot was already skipped this session
-  if (sessionStorage.getItem('portfolio-boot-complete')) {
-    // Small timeout to let Astro hydrate before immediately running
-    setTimeout(checkMode, 50);
+  // Boot already played this session but no answer yet (e.g. reload while the
+  // gate was open). A saved answer is replayed by index.astro itself.
+  if (sessionStorage.getItem(BOOT_KEY) && !sessionStorage.getItem(MODE_KEY)) {
+    openGate();
   }
 
-  function checkMode() {
-    const savedMode = sessionStorage.getItem(MODE_KEY);
-    if (savedMode) {
-      // Already decided, tell the app
-      dispatchMode(savedMode);
-    } else {
-      // Show gate
-      gateActive = true;
-      gate.classList.add('is-active');
-      gate.removeAttribute('aria-hidden');
-      
-      // Focus first button for accessibility
-      if (btns[0] instanceof HTMLElement) btns[0].focus();
-    }
-  }
-
-  function selectMode(mode) {
-    if (!gateActive) return;
-    
-    sessionStorage.setItem(MODE_KEY, mode);
-    gateActive = false;
-    
-    // Hide gate
-    gate.classList.remove('is-active');
-    gate.setAttribute('aria-hidden', 'true');
-    
-    // Tell app
-    dispatchMode(mode);
-  }
-
-  function dispatchMode(mode) {
-    document.dispatchEvent(new CustomEvent('mode-selected', { detail: { mode } }));
-  }
-
-  // Click handlers
-  btns.forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      const mode = e.currentTarget.getAttribute('data-mode');
+  btns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.mode;
       if (mode) selectMode(mode);
     });
   });
 
-  // Keyboard handlers (Y/N)
   document.addEventListener('keydown', (e) => {
-    if (!gateActive) return;
-    
+    if (!gateActive || e.metaKey || e.ctrlKey || e.altKey) return;
+
     const key = e.key.toLowerCase();
+    const focusedIndex = btns.indexOf(document.activeElement as HTMLButtonElement);
+
     if (key === 'y') {
+      e.preventDefault();
       selectMode('graphical');
     } else if (key === 'n') {
+      e.preventDefault();
       selectMode('terminal');
+    } else if (key === 'arrowdown' || key === 'arrowup') {
+      e.preventDefault();
+      const step = key === 'arrowdown' ? 1 : -1;
+      const next = (Math.max(focusedIndex, 0) + step + btns.length) % btns.length;
+      btns[next]?.focus();
+    } else if (key === 'tab') {
+      // Keep focus inside the modal dialog.
+      e.preventDefault();
+      const step = e.shiftKey ? -1 : 1;
+      btns[(Math.max(focusedIndex, 0) + step + btns.length) % btns.length]?.focus();
     }
   });
 </script>

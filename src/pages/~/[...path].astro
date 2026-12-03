@@ -1,4 +1,9 @@
 ---
+/**
+ * Deep link to the personal corner (/~/.config/belal_XD).
+ * Skips the boot screen + Y/N gate: visitors who follow this link already
+ * know where they are going.
+ */
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PersonalCorner from '../../components/PersonalCorner.astro';
 
@@ -7,10 +12,11 @@ export function getStaticPaths() {
 }
 ---
 
-<BaseLayout title="Belal // Off the Record" description="Belal's personal corner.">
+<BaseLayout title="Belal // Off the Record" description="Belal's personal corner." intro={false}>
   <section class="personal-page"><PersonalCorner /></section>
 </BaseLayout>
 
 <style>
-  .personal-page { box-sizing:border-box; min-height:100vh; padding:clamp(5rem,12vh,9rem) 1rem 3rem; }
+  /* Full-bleed, matching the in-site overlay (no extra gap above the command bar). */
+  .personal-page { box-sizing:border-box; min-height:100vh; }
 </style>

@@ -3,15 +3,20 @@
  * BootScreen — full-viewport terminal boot overlay.
  *
  * Renders a terminal window that plays systemd-style log lines,
- * then collapses away to reveal the site underneath.
+ * then switches off like a CRT (collapse to a line, then a dot) to reveal
+ * the site underneath. Plays once per session (sessionStorage).
+ *
+ * Accessibility: the log itself is decorative (aria-hidden) — screen readers
+ * get a single "loading" status instead of every boot line.
  *
  * All animation + sequencing lives in the inline <script> below
  * (Astro inline scripts ship as a module, no island needed).
  */
 ---
 
-<div id="boot-overlay" class="boot-overlay" aria-live="polite" role="status">
-  <div class="boot-terminal">
+<div id="boot-overlay" class="boot-overlay">
+  <p class="boot-sr-status" role="status">Loading portfolio…</p>
+  <div class="boot-terminal" aria-hidden="true">
     <div class="boot-titlebar">
       <span class="boot-titlebar-dot dot-close"></span>
       <span class="boot-titlebar-dot dot-minimize"></span>
@@ -38,8 +43,18 @@
     opacity: 0;
     transform: scale(0.92);
     transition:
-      opacity var(--transition-boot) ease-out,
-      transform var(--transition-boot) ease-out;
+      opacity var(--transition-boot) var(--ease-out),
+      transform var(--transition-boot) var(--ease-out);
+  }
+
+  .boot-sr-status {
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
   }
 
   /* Played state: visible */
@@ -48,10 +63,22 @@
     transform: scale(1);
   }
 
-  /* Closing state */
+  /* Closing state — CRT power-off: the window collapses to a bright line,
+     then to a dot, and only then does the backdrop fade. */
   .boot-overlay.is-closing {
     opacity: 0;
-    transform: scale(0.92);
+    transform: none;
+    transition: opacity 220ms var(--ease-out) 260ms;
+  }
+
+  .boot-overlay.is-closing .boot-terminal {
+    animation: crt-off 380ms var(--ease-in) forwards;
+  }
+
+  @keyframes crt-off {
+    0%   { transform: scale(1, 1); filter: brightness(1); opacity: 1; }
+    55%  { transform: scale(1, .008); filter: brightness(2.4); opacity: 1; }
+    100% { transform: scale(0, .008); filter: brightness(3); opacity: 0; }
   }
 
   /* After close — remove from flow */
@@ -175,6 +202,10 @@
       transition: none;
     }
 
+    .boot-overlay.is-closing .boot-terminal {
+      animation: none;
+    }
+
     .boot-line {
       opacity: 1;
       transform: none;
@@ -194,6 +225,7 @@
   const BOOT_SESSION_KEY = 'portfolio-boot-complete';
   const LINE_DELAY = 80;
   const BOOT_TRANSITION_MS = 250;
+  const BOOT_CLOSE_MS = 480; // crt-off (380ms) + backdrop fade overlap — keep in sync with CSS
 
   const overlay = document.getElementById('boot-overlay');
   const body = document.getElementById('boot-body');
@@ -231,6 +263,9 @@ if (sessionStorage.getItem(BOOT_SESSION_KEY)) {
     const skipHandler = () => {
       skipped = true;
     };
+
+    // Update the single screen-reader status once the log is done.
+    const srStatus = overlay.querySelector('.boot-sr-status');
 
     document.addEventListener('keydown', skipHandler, { once: false });
     document.addEventListener('click', skipHandler, { once: false });
@@ -273,6 +308,8 @@ if (sessionStorage.getItem(BOOT_SESSION_KEY)) {
       body.scrollTop = body.scrollHeight;
     }
 
+    if (srStatus) srStatus.textContent = 'Loaded.';
+
     // Clean up skip listeners
     document.removeEventListener('keydown', skipHandler);
     document.removeEventListener('click', skipHandler);
@@ -287,7 +324,7 @@ if (sessionStorage.getItem(BOOT_SESSION_KEY)) {
     overlay.classList.add('is-closing');
 
     if (!reducedMotion) {
-      await sleep(BOOT_TRANSITION_MS);
+      await sleep(BOOT_CLOSE_MS);
     }
 
     overlay.classList.add('is-done');
@@ -300,7 +337,7 @@ if (sessionStorage.getItem(BOOT_SESSION_KEY)) {
     document.dispatchEvent(new CustomEvent('boot-complete'));
   }
 
-  function createLineElement(line) {
+  function createLineElement(line: { status: string; text: string }) {
     const div = document.createElement('div');
     div.className = 'boot-line';
 
@@ -318,7 +355,7 @@ if (sessionStorage.getItem(BOOT_SESSION_KEY)) {
     return div;
   }
 
-  function sleep(ms) {
+  function sleep(ms: number) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 </script>

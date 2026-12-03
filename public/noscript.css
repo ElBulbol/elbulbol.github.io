@@ -1,0 +1,17 @@
+/*
+ * noscript.css — loaded only when JavaScript is disabled (see BaseLayout).
+ * The boot screen and Y/N gate need JS to finish, so skip them and show the
+ * graphical portfolio with all scroll-reveal content already visible.
+ * Kept as an external file so it is allowed by the CSP without a hash.
+ */
+#boot-overlay,
+#mode-gate,
+#mode-switch-btn,
+#custom-cursor { display: none !important; }
+
+#mode-graphical { display: block !important; opacity: 1 !important; }
+
+.reveal { opacity: 1 !important; transform: none !important; }
+
+html.custom-cursor-active,
+html.custom-cursor-active * { cursor: auto !important; }
